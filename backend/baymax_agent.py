@@ -160,10 +160,13 @@ async def entrypoint(ctx: JobContext) -> None:
         llm=google.LLM(
             model=os.getenv("GEMINI_MODEL", "gemini-3.5-flash-lite"),
             api_key=gemini_key,
+            temperature=0.4,
+            max_output_tokens=160,
+            thinking_config={"thinking_budget": 0},
         ),
         tts=deepgram.TTS(model="aura-orion-en"),
         allow_interruptions=True,
-        min_endpointing_delay=0.35,
+        min_endpointing_delay=0.55,
     )
 
     @session.on("user_input_transcribed")
@@ -250,10 +253,21 @@ async def entrypoint(ctx: JobContext) -> None:
         except Exception as exc:
             logger.warning("Failed to parse incoming data packet: %s", exc)
 
-    await session.generate_reply(
-        instructions="Greet the student warmly in 2 short sentences: 'Hello. I am Baymax, your personal healthcare companion. What seems to be the trouble tonight?'"
+    await publish_json(
+        ctx.room,
+        {"type": "avatar_state", "expression": "happy", "chestPanel": "waveform"},
+    )
+    await session.say(
+        "Hello. I am Baymax, your personal healthcare companion. What seems to be the trouble tonight?",
+        allow_interruptions=True,
     )
 
 
 if __name__ == "__main__":
-    cli.run_app(WorkerOptions(entrypoint_fnc=entrypoint, prewarm_fnc=prewarm))
+    cli.run_app(
+        WorkerOptions(
+            entrypoint_fnc=entrypoint,
+            prewarm_fnc=prewarm,
+            num_idle_processes=2,
+        )
+    )

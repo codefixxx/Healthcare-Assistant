@@ -146,10 +146,17 @@ export function useLiveKitBaymax({
 
       room.on(RoomEvent.TranscriptionReceived, (segments, participant) => {
         if (!participant || participant.isLocal) return;
-        const text = segments.map((s) => s.text).join(' ').trim();
-        if (!text) return;
+        const rawText = segments.map((s) => s.text).join(' ').trim();
+        if (!rawText) return;
+        // Strip inline [STATE:expr:panel] tags (including partial "[STATE:..." while streaming)
+        const text = rawText
+          .replace(/\[STATE:[^\]]*\]/g, '')
+          .replace(/\[STATE:[^\]]*$/g, '')
+          .trim();
         const isFinal = segments.every((s) => s.final);
-        callbacksRef.current.onBaymaxStreamChunk(text);
+        if (text) {
+          callbacksRef.current.onBaymaxStreamChunk(text);
+        }
         if (isFinal) {
           callbacksRef.current.onBaymaxStreamEnd();
         }
