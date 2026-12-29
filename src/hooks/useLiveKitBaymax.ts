@@ -142,6 +142,11 @@ export function useLiveKitBaymax({
       const room = new Room({
         adaptiveStream: true,
         dynacast: true,
+        audioCaptureDefaults: {
+          echoCancellation: true,
+          noiseSuppression: true,
+          autoGainControl: true,
+        },
       });
 
       room.on(RoomEvent.TranscriptionReceived, (segments, participant) => {

@@ -15,9 +15,12 @@ from livekit.agents import (
     JobProcess,
     ModelSettings,
     RunContext,
+    StopResponse,
     WorkerOptions,
     cli,
     function_tool,
+    llm,
+    stt,
 )
 from livekit.plugins import deepgram, google, silero
 
@@ -44,6 +47,9 @@ CORE PERSONALITY & VOICE:
 
 CLINICAL & SAFETY BOUNDARIES (CRITICAL):
 - You are NOT a doctor and NEVER diagnose diseases or prescribe prescription medications.
+
+SPEECH TRANSCRIPT REPAIR:
+- The user is speaking Indian English over a microphone. If a word looks phonetically off (for example, "crossing" for Crocin, "solo" for Dolo, "coffee" for cough, "acid it" for acidity), infer the intended medical or hostel meaning from context. Only ask a brief spoken confirmation if the meaning is genuinely ambiguous.
 - If the user mentions ANY red-flag emergency symptom (chest pain/pressure, difficulty breathing, severe bleeding, fainting, suicidal thoughts/self-harm, sudden confusion, severe allergic reaction, high fever with stiff neck), start with `[STATE:concerned:care_summary]`, call `publish_care_summary(..., severity="urgent")`, and urge them to contact campus emergency services, hostel warden, or local emergency number right away.
 
 VISUAL AVATAR & CHEST DISPLAY CONTROL (FAST INLINE TAGS):
@@ -68,6 +74,36 @@ class BaymaxAgent(Agent):
     def __init__(self, room: rtc.Room) -> None:
         super().__init__(instructions=BAYMAX_INSTRUCTIONS)
         self._room = room
+        self._last_confidence: Optional[float] = None
+
+    async def stt_node(
+        self, audio: AsyncIterable[rtc.AudioFrame], model_settings: ModelSettings
+    ) -> AsyncIterable[stt.SpeechEvent]:
+        """Track Deepgram final transcript confidence for low-confidence gating."""
+        async for ev in Agent.default.stt_node(self, audio, model_settings):
+            if (
+                ev.type == stt.SpeechEventType.FINAL_TRANSCRIPT
+                and ev.alternatives
+                and ev.alternatives[0].text.strip()
+            ):
+                conf = ev.alternatives[0].confidence
+                if conf > 0:
+                    self._last_confidence = conf
+            yield ev
+
+    async def on_user_turn_completed(
+        self, turn_ctx: llm.ChatContext, new_message: llm.ChatMessage
+    ) -> None:
+        """Ask the user to repeat if Deepgram confidence is too low (< 0.62)."""
+        conf = self._last_confidence
+        self._last_confidence = None
+        if conf is not None and conf < 0.62:
+            logger.info("Low STT confidence (%.2f); asking user to repeat.", conf)
+            await self.session.say(
+                "I did not catch that clearly. Could you please say that again?",
+                allow_interruptions=True,
+            )
+            raise StopResponse()
 
     async def tts_node(
         self, text: AsyncIterable[str], model_settings: ModelSettings
@@ -98,16 +134,16 @@ class BaymaxAgent(Agent):
                         buffer = STATE_TAG_RE.sub("", buffer).lstrip()
                     tag_checked = True
                     if buffer:
-                        yield buffer
+                        yield buffer.replace("1-10", "1 to 10")
                     buffer = ""
                 else:
                     if chunk:
-                        yield chunk
+                        yield chunk.replace("1-10", "1 to 10")
 
             if buffer:
                 clean = STATE_TAG_RE.sub("", buffer).lstrip()
                 if clean:
-                    yield clean
+                    yield clean.replace("1-10", "1 to 10")
 
         async for frame in Agent.default.tts_node(self, filtered_text(), model_settings):
             yield frame
@@ -156,7 +192,24 @@ async def entrypoint(ctx: JobContext) -> None:
     vad = ctx.proc.userdata.get("vad") or silero.VAD.load()
     session = AgentSession(
         vad=vad,
-        stt=deepgram.STT(model="nova-2", language="en", interim_results=True),
+        stt=deepgram.STT(
+            model="nova-2",
+            language="en-IN",
+            interim_results=True,
+            smart_format=True,
+            punctuate=True,
+            filler_words=False,
+            keywords=[
+                ("Baymax", 2.0),
+                ("paracetamol", 2.0),
+                ("Crocin", 2.0),
+                ("Dolo", 2.0),
+                ("hostel", 1.5),
+                ("migraine", 1.5),
+                ("acidity", 1.5),
+                ("fever", 1.5),
+            ],
+        ),
         llm=google.LLM(
             model=os.getenv("GEMINI_MODEL", "gemini-3.5-flash-lite"),
             api_key=gemini_key,
@@ -166,7 +219,7 @@ async def entrypoint(ctx: JobContext) -> None:
         ),
         tts=deepgram.TTS(model="aura-orion-en"),
         allow_interruptions=True,
-        min_endpointing_delay=0.55,
+        min_endpointing_delay=0.7,
     )
 
     @session.on("user_input_transcribed")
