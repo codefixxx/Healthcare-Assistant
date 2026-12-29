@@ -1,5 +1,7 @@
-import { useEffect, useState } from 'react';
+import { useEffect, useRef } from 'react';
+import * as THREE from 'three';
 import type { BaymaxExpression, CareSummary, ChestPanelMode } from '../types/baymax';
+import { createBaymaxModel } from '../three/createBaymaxModel';
 import { ChestDisplay } from './ChestDisplay';
 
 interface BaymaxAvatarProps {
@@ -27,24 +29,23 @@ export function BaymaxAvatar({
   onSelectPain,
   onResetChestToWaveform,
 }: BaymaxAvatarProps) {
-  const [isBlinking, setIsBlinking] = useState(false);
+  const mountRef = useRef<HTMLDivElement | null>(null);
 
-  // Natural periodic eye blinking
-  useEffect(() => {
-    let timeoutId: number;
-    const scheduleBlink = () => {
-      const delay = 2600 + Math.random() * 2800;
-      timeoutId = window.setTimeout(() => {
-        setIsBlinking(true);
-        window.setTimeout(() => {
-          setIsBlinking(false);
-          scheduleBlink();
-        }, 140);
-      }, delay);
-    };
-    scheduleBlink();
-    return () => window.clearTimeout(timeoutId);
-  }, []);
+  // Store latest reactive props in a ref so the 60fps Three.js loop reads them without re-mounting WebGL
+  const stateRef = useRef({
+    expression,
+    isListening,
+    isSpeaking,
+    isThinking,
+    audioLevel,
+  });
+  stateRef.current = {
+    expression,
+    isListening,
+    isSpeaking,
+    isThinking,
+    audioLevel,
+  };
 
   const activeExpression: BaymaxExpression = isThinking
     ? 'thinking'
@@ -53,25 +54,6 @@ export function BaymaxAvatar({
       : isSpeaking && expression === 'neutral'
         ? 'speaking'
         : expression;
-
-  const headTransform = (() => {
-    switch (activeExpression) {
-      case 'listening':
-        return 'rotate(-3deg) translateY(2px)';
-      case 'thinking':
-        return 'rotate(3deg) translateY(-3px)';
-      case 'empathetic':
-        return 'rotate(-5deg) translateY(3px)';
-      case 'concerned':
-        return 'rotate(2deg) translateY(2px)';
-      case 'happy':
-        return 'translateY(-4px) scale(1.015)';
-      case 'scanning':
-        return 'translateY(-1px)';
-      default:
-        return 'rotate(0deg)';
-    }
-  })();
 
   const glowColor = (() => {
     switch (activeExpression) {
@@ -90,83 +72,180 @@ export function BaymaxAvatar({
     }
   })();
 
-  const renderEyes = () => {
-    if (isBlinking) {
-      return (
-        <g stroke="#111827" strokeWidth="4.5" strokeLinecap="round">
-          <line x1="154" y1="112" x2="178" y2="112" />
-          <line x1="222" y1="112" x2="246" y2="112" />
-          <line x1="178" y1="112" x2="222" y2="112" strokeWidth="3.5" />
-        </g>
-      );
-    }
+  useEffect(() => {
+    const container = mountRef.current;
+    if (!container) return;
 
-    if (activeExpression === 'happy') {
-      return (
-        <g fill="none" stroke="#111827" strokeWidth="4.5" strokeLinecap="round">
-          <path d="M 154 116 Q 166 98 178 116" />
-          <path d="M 222 116 Q 234 98 246 116" />
-          <line x1="178" y1="114" x2="222" y2="114" strokeWidth="3.2" />
-        </g>
-      );
-    }
+    const scene = new THREE.Scene();
 
-    const eyeScaleY = isSpeaking
-      ? Math.max(0.85, 1 - audioLevel * 0.15)
-      : activeExpression === 'empathetic'
-        ? 0.88
-        : 1;
+    const width = container.clientWidth || 420;
+    const height = container.clientHeight || 420;
+    const camera = new THREE.PerspectiveCamera(34, width / height, 0.1, 100);
+    // Frame waist-up half-body Baymax
+    camera.position.set(0, 0.36, 5.15);
+    camera.lookAt(0, 0.25, 0);
 
-    const eyeOffsetY = activeExpression === 'thinking' ? -3 : 0;
-    const eyeOffsetX = activeExpression === 'thinking' ? 4 : 0;
+    const renderer = new THREE.WebGLRenderer({
+      antialias: true,
+      alpha: true,
+      powerPreference: 'high-performance',
+    });
+    renderer.setPixelRatio(Math.min(window.devicePixelRatio, 2));
+    renderer.setSize(width, height);
+    renderer.toneMapping = THREE.ACESFilmicToneMapping;
+    renderer.toneMappingExposure = 1.08;
+    container.appendChild(renderer.domElement);
 
-    return (
-      <g>
-        {/* Connecting line */}
-        <line
-          x1="166"
-          y1={112 + eyeOffsetY}
-          x2="234"
-          y2={112 + eyeOffsetY}
-          stroke="#111827"
-          strokeWidth="3.6"
-          strokeLinecap="round"
-        />
-        {/* Left & Right Eyes */}
-        <ellipse
-          cx={166 + eyeOffsetX}
-          cy={112 + eyeOffsetY}
-          rx="11.5"
-          ry={11.5 * eyeScaleY}
-          fill="#111827"
-        />
-        <ellipse
-          cx={234 + eyeOffsetX}
-          cy={112 + eyeOffsetY}
-          rx="11.5"
-          ry={11.5 * eyeScaleY}
-          fill="#111827"
-        />
-        {/* Subtle eye shine */}
-        <circle cx={162 + eyeOffsetX} cy={107 + eyeOffsetY} r="2.6" fill="#ffffff" opacity="0.7" />
-        <circle cx={230 + eyeOffsetX} cy={107 + eyeOffsetY} r="2.6" fill="#ffffff" opacity="0.7" />
+    // Soft Studio 3-Point Lighting
+    const ambient = new THREE.AmbientLight(0xdbeafe, 0.95);
+    scene.add(ambient);
 
-        {/* Concerned / Empathetic subtle upper lid angles */}
-        {activeExpression === 'concerned' && (
-          <g stroke="#e2e8f0" strokeWidth="5" strokeLinecap="round">
-            <line x1="150" y1="100" x2="176" y2="105" />
-            <line x1="250" y1="100" x2="224" y2="105" />
-          </g>
-        )}
-        {activeExpression === 'empathetic' && (
-          <g stroke="#e2e8f0" strokeWidth="4" strokeLinecap="round">
-            <line x1="152" y1="102" x2="176" y2="104" />
-            <line x1="248" y1="102" x2="224" y2="104" />
-          </g>
-        )}
-      </g>
-    );
-  };
+    const keyLight = new THREE.DirectionalLight(0xffffff, 1.85);
+    keyLight.position.set(3.2, 4.5, 4.2);
+    scene.add(keyLight);
+
+    const fillLight = new THREE.DirectionalLight(0x7dd3fc, 0.85);
+    fillLight.position.set(-3.5, 1.5, 2.5);
+    scene.add(fillLight);
+
+    const rimLight = new THREE.DirectionalLight(0x38bdf8, 0.7);
+    rimLight.position.set(0, 2.8, -4.0);
+    scene.add(rimLight);
+
+    const rig = createBaymaxModel(false);
+    rig.root.position.set(0, -0.1, 0);
+    scene.add(rig.root);
+
+    // Subtle pointer tracking
+    const pointer = { x: 0, y: 0 };
+    const handlePointerMove = (e: PointerEvent) => {
+      const rect = container.getBoundingClientRect();
+      pointer.x = ((e.clientX - rect.left) / rect.width) * 2 - 1;
+      pointer.y = -(((e.clientY - rect.top) / rect.height) * 2 - 1);
+    };
+    window.addEventListener('pointermove', handlePointerMove, { passive: true });
+
+    const resizeObserver = new ResizeObserver(() => {
+      if (!container) return;
+      const w = container.clientWidth;
+      const h = container.clientHeight;
+      if (w > 0 && h > 0) {
+        camera.aspect = w / h;
+        camera.updateProjectionMatrix();
+        renderer.setSize(w, h);
+      }
+    });
+    resizeObserver.observe(container);
+
+    // Blink scheduler
+    let nextBlinkAt = performance.now() + 2600;
+    let blinkProgress = -1;
+
+    const clock = new THREE.Clock();
+    let frameId = 0;
+
+    const animate = () => {
+      frameId = requestAnimationFrame(animate);
+      const t = clock.getElapsedTime();
+      const now = performance.now();
+      const s = stateRef.current;
+
+      const expr: BaymaxExpression = s.isThinking
+        ? 'thinking'
+        : s.isListening
+          ? 'listening'
+          : s.isSpeaking && s.expression === 'neutral'
+            ? 'speaking'
+            : s.expression;
+
+      // 1. Gentle breathing
+      rig.bodyGroup.position.y = Math.sin(t * 1.6) * 0.028;
+      const breathScale = 1 + Math.sin(t * 1.6) * 0.012;
+      rig.bodyGroup.scale.set(breathScale, 1, breathScale);
+
+      // 2. Natural Eye Blinking + Speaking micro-squint
+      if (now >= nextBlinkAt && blinkProgress < 0) {
+        blinkProgress = 0;
+        nextBlinkAt = now + 2600 + Math.random() * 2800;
+      }
+
+      let eyeScaleY = s.isSpeaking ? Math.max(0.82, 1 - s.audioLevel * 0.18) : 1;
+      if (blinkProgress >= 0) {
+        blinkProgress += 0.16;
+        const blinkCurve = Math.sin(blinkProgress * Math.PI);
+        eyeScaleY = Math.max(0.08, 1 - blinkCurve * 0.92);
+        if (blinkProgress >= 1) {
+          blinkProgress = -1;
+        }
+      }
+      rig.leftEye.scale.y = eyeScaleY;
+      rig.rightEye.scale.y = eyeScaleY;
+
+      // 3. Head Expression & Pointer Tracking
+      let targetHeadX = -pointer.y * 0.07;
+      let targetHeadY = pointer.x * 0.14;
+      let targetHeadZ = 0;
+
+      if (expr === 'listening') {
+        targetHeadX += 0.06;
+        targetHeadZ = 0.07;
+      } else if (expr === 'thinking') {
+        targetHeadX -= 0.09;
+        targetHeadY += 0.1;
+        targetHeadZ = -0.06;
+      } else if (expr === 'empathetic') {
+        targetHeadX += 0.07;
+        targetHeadZ = 0.1;
+      } else if (expr === 'concerned') {
+        targetHeadZ = -0.07;
+      } else if (expr === 'happy') {
+        targetHeadX += Math.sin(t * 4) * 0.04;
+      } else if (expr === 'scanning') {
+        targetHeadY = Math.sin(t * 2.2) * 0.18;
+      }
+
+      rig.headGroup.rotation.x = THREE.MathUtils.lerp(rig.headGroup.rotation.x, targetHeadX, 0.08);
+      rig.headGroup.rotation.y = THREE.MathUtils.lerp(rig.headGroup.rotation.y, targetHeadY, 0.08);
+      rig.headGroup.rotation.z = THREE.MathUtils.lerp(rig.headGroup.rotation.z, targetHeadZ, 0.08);
+
+      // 4. Arm gestures (gentle idle sway, slight friendly wave when happy)
+      const targetRightArmZ = expr === 'happy' ? 0.36 + Math.sin(t * 4.5) * 0.12 : Math.sin(t * 1.4) * 0.03;
+      const targetLeftArmZ = -Math.sin(t * 1.4) * 0.03;
+      rig.rightArmGroup.rotation.z = THREE.MathUtils.lerp(rig.rightArmGroup.rotation.z, targetRightArmZ, 0.08);
+      rig.leftArmGroup.rotation.z = THREE.MathUtils.lerp(rig.leftArmGroup.rotation.z, targetLeftArmZ, 0.08);
+
+      // 5. Chest LED color & pulse by state
+      const ledHex =
+        expr === 'listening'
+          ? 0x10b981
+          : expr === 'concerned'
+            ? 0xf59e0b
+            : expr === 'scanning'
+              ? 0x06b6d4
+              : expr === 'thinking'
+                ? 0x818cf8
+                : 0x38bdf8;
+      rig.ledMat.color.setHex(ledHex);
+      rig.ledMat.emissive.setHex(ledHex);
+      rig.ledMat.emissiveIntensity = s.isSpeaking
+        ? 0.55 + s.audioLevel * 0.9
+        : 0.5 + Math.sin(t * 3) * 0.2;
+
+      renderer.render(scene, camera);
+    };
+
+    animate();
+
+    return () => {
+      cancelAnimationFrame(frameId);
+      resizeObserver.disconnect();
+      window.removeEventListener('pointermove', handlePointerMove);
+      if (renderer.domElement.parentNode === container) {
+        container.removeChild(renderer.domElement);
+      }
+      renderer.dispose();
+    };
+  }, []);
 
   return (
     <div className="relative flex flex-col items-center justify-center w-full select-none">
@@ -177,113 +256,19 @@ export function BaymaxAvatar({
 
       {/* Listening pulse ring */}
       {isListening && (
-        <div className="pointer-events-none absolute top-10 w-56 h-56 rounded-full border-2 border-emerald-400/40 animate-baymax-pulse" />
+        <div className="pointer-events-none absolute top-8 w-56 h-56 rounded-full border-2 border-emerald-400/40 animate-baymax-pulse" />
       )}
 
-      {/* Baymax Body & Head SVG */}
-      <div className="relative w-full max-w-[420px] animate-baymax-breathe">
-        <svg
-          viewBox="0 0 400 410"
-          className="w-full h-auto drop-shadow-[0_24px_48px_rgba(15,23,42,0.75)]"
-          aria-label={`Baymax avatar currently ${activeExpression}`}
-        >
-          <defs>
-            <radialGradient id="baymaxBodyGrad" cx="42%" cy="32%" r="72%">
-              <stop offset="0%" stopColor="#ffffff" />
-              <stop offset="58%" stopColor="#f1f5f9" />
-              <stop offset="88%" stopColor="#cbd5e1" />
-              <stop offset="100%" stopColor="#94a3b8" />
-            </radialGradient>
+      {/* 3D Half-Body Baymax Stage + Docked Chest LCD */}
+      <div className="relative w-full max-w-[440px] h-[390px] sm:h-[420px]">
+        <div
+          ref={mountRef}
+          className="w-full h-full"
+          aria-label={`3D Baymax avatar currently ${activeExpression}`}
+        />
 
-            <radialGradient id="baymaxHeadGrad" cx="40%" cy="30%" r="70%">
-              <stop offset="0%" stopColor="#ffffff" />
-              <stop offset="65%" stopColor="#f8fafc" />
-              <stop offset="92%" stopColor="#cbd5e1" />
-              <stop offset="100%" stopColor="#94a3b8" />
-            </radialGradient>
-
-            <linearGradient id="baymaxArmGrad" x1="0%" y1="0%" x2="100%" y2="100%">
-              <stop offset="0%" stopColor="#ffffff" />
-              <stop offset="65%" stopColor="#e2e8f0" />
-              <stop offset="100%" stopColor="#94a3b8" />
-            </linearGradient>
-
-            <clipPath id="headClip">
-              <ellipse cx="200" cy="112" rx="92" ry="68" />
-            </clipPath>
-          </defs>
-
-          {/* Left & Right Inflatable Arms */}
-          <path
-            d="M 88 205 C 32 230, 18 320, 48 395 L 106 395 C 94 330, 98 265, 114 235 Z"
-            fill="url(#baymaxArmGrad)"
-          />
-          <path
-            d="M 312 205 C 368 230, 382 320, 352 395 L 294 395 C 306 330, 302 265, 286 235 Z"
-            fill="url(#baymaxArmGrad)"
-          />
-
-          {/* Inflatable Torso */}
-          <path
-            d="M 96 200 C 66 255, 62 340, 82 405 L 318 405 C 338 340, 334 255, 304 200 C 278 168, 122 168, 96 200 Z"
-            fill="url(#baymaxBodyGrad)"
-          />
-
-          {/* Neck Shadow */}
-          <ellipse cx="200" cy="178" rx="64" ry="16" fill="#94a3b8" opacity="0.35" />
-
-          {/* Iconic Baymax Chest Port Badge (Top Right of Chest) */}
-          <g transform="translate(272, 224)">
-            <circle cx="0" cy="0" r="14" fill="#e2e8f0" stroke="#94a3b8" strokeWidth="1.5" />
-            <circle
-              cx="0"
-              cy="0"
-              r="7"
-              fill={
-                isListening
-                  ? '#10b981'
-                  : activeExpression === 'concerned'
-                    ? '#f59e0b'
-                    : activeExpression === 'scanning'
-                      ? '#06b6d4'
-                      : '#38bdf8'
-              }
-              opacity="0.85"
-            />
-            <line x1="-10" y1="0" x2="10" y2="0" stroke="#94a3b8" strokeWidth="1.4" />
-          </g>
-
-          {/* Animated Head Group */}
-          <g
-            style={{
-              transform: headTransform,
-              transformOrigin: '200px 140px',
-              transition: 'transform 380ms cubic-bezier(0.22, 1, 0.36, 1)',
-            }}
-          >
-            <ellipse cx="200" cy="112" rx="92" ry="68" fill="url(#baymaxHeadGrad)" />
-
-            {/* Scanning beam overlay */}
-            {activeExpression === 'scanning' && (
-              <g clipPath="url(#headClip)">
-                <rect
-                  x="100"
-                  y="40"
-                  width="200"
-                  height="26"
-                  fill="#22d3ee"
-                  opacity="0.35"
-                  className="animate-baymax-scan"
-                />
-              </g>
-            )}
-
-            {renderEyes()}
-          </g>
-        </svg>
-
-        {/* Interactive Chest LCD Screen overlaid on Torso */}
-        <div className="absolute left-1/2 bottom-4 -translate-x-1/2 w-[72%] sm:w-[68%] rounded-2xl bg-slate-950/95 border border-slate-700/80 shadow-[0_0_28px_rgba(56,189,248,0.18)] p-3 backdrop-blur-md">
+        {/* Interactive Chest LCD Screen docked over lower torso */}
+        <div className="absolute left-1/2 bottom-2 -translate-x-1/2 w-[78%] sm:w-[74%] rounded-2xl bg-slate-950/92 border border-slate-700/80 shadow-[0_0_28px_rgba(56,189,248,0.22)] p-3 backdrop-blur-md">
           <ChestDisplay
             mode={chestPanel}
             isListening={isListening}

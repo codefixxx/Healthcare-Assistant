@@ -12,6 +12,7 @@ import {
 } from 'lucide-react';
 import { BaymaxAvatar } from './components/BaymaxAvatar';
 import { useBaymaxVoice } from './hooks/useBaymaxVoice';
+import { useLiveKitBaymax } from './hooks/useLiveKitBaymax';
 import type {
   BaymaxExpression,
   BaymaxResponse,
@@ -38,6 +39,7 @@ export function App() {
   const [selectedPain, setSelectedPain] = useState<number | null>(null);
   const [careSummary, setCareSummary] = useState<CareSummary | null>(null);
   const [hasApiKey, setHasApiKey] = useState<boolean | null>(null);
+  const [livekitEnabled, setLivekitEnabled] = useState(false);
 
   const turnsRef = useRef<ChatTurn[]>([]);
   turnsRef.current = turns;
@@ -47,7 +49,10 @@ export function App() {
   useEffect(() => {
     fetch('/api/health')
       .then((res) => res.json())
-      .then((data: { hasApiKey?: boolean }) => setHasApiKey(Boolean(data.hasApiKey)))
+      .then((data: { hasApiKey?: boolean; livekitEnabled?: boolean }) => {
+        setHasApiKey(Boolean(data.hasApiKey));
+        setLivekitEnabled(Boolean(data.livekitEnabled));
+      })
       .catch(() => setHasApiKey(false));
   }, []);
 
@@ -63,12 +68,35 @@ export function App() {
     },
   });
 
+  const livekit = useLiveKitBaymax({
+    onExpression: (expr) => setExpression(expr),
+    onChestPanel: (panel) => setChestPanel(panel),
+    onPainLevel: (lvl) => setSelectedPain(lvl),
+    onCareSummary: (summary) => setCareSummary(summary),
+    onTranscript: (turn) => setTurns((prev) => [...prev, turn]),
+  });
+
+  const isUsingLiveKit = livekitEnabled && livekit.connected;
+  const activeIsListening = isUsingLiveKit
+    ? livekit.isMicEnabled && livekit.agentState === 'listening'
+    : voice.isListening;
+  const activeIsSpeaking = isUsingLiveKit ? livekit.agentState === 'speaking' : voice.isSpeaking;
+  const activeIsThinking = isUsingLiveKit ? livekit.agentState === 'thinking' : isThinking;
+  const activeAudioLevel = isUsingLiveKit ? livekit.audioLevel : voice.audioLevel;
+
   const sendToBaymax = useCallback(
     async (rawText: string) => {
       const text = rawText.trim();
-      if (!text || isThinking) return;
+      if (!text || activeIsThinking) return;
 
       if (!isActivated) setIsActivated(true);
+
+      if (isUsingLiveKit) {
+        setTurns((prev) => [...prev, { role: 'user', text, timestamp: Date.now() }]);
+        setInputText('');
+        await livekit.sendTextMessage(text);
+        return;
+      }
 
       const userTurn: ChatTurn = {
         role: 'user',
@@ -128,14 +156,20 @@ export function App() {
         voice.speak(fallbackText);
       }
     },
-    [isThinking, isActivated, handsFree, voice]
+    [activeIsThinking, isActivated, isUsingLiveKit, livekit, handsFree, voice]
   );
 
   sendToBaymaxRef.current = sendToBaymax;
 
-  const handleActivate = () => {
+  const handleActivate = async () => {
     setIsActivated(true);
     voice.playChime('activate');
+
+    if (livekitEnabled) {
+      const ok = await livekit.connect();
+      if (ok) return;
+    }
+
     const greeting =
       'Hello. I am Baymax, your personal healthcare companion. I heard you might not be feeling your best tonight. What seems to be the trouble?';
     setExpression('happy');
@@ -157,6 +191,7 @@ export function App() {
   };
 
   const handleReset = () => {
+    void livekit.disconnect();
     voice.stopListening();
     voice.stopSpeaking();
     setIsActivated(false);
@@ -196,6 +231,11 @@ export function App() {
           </div>
 
           <div className="flex items-center gap-2">
+            {livekitEnabled && (
+              <span className="hidden sm:inline-flex items-center gap-1.5 rounded-full bg-sky-500/15 border border-sky-400/30 px-2.5 py-1 text-[11px] text-sky-200">
+                LiveKit WebRTC {livekit.connected ? '• Connected' : '• Ready'}
+              </span>
+            )}
             {hasApiKey === false && (
               <span className="hidden sm:inline-flex items-center gap-1.5 rounded-full bg-amber-500/15 border border-amber-400/30 px-2.5 py-1 text-[11px] text-amber-200">
                 <AlertTriangle className="w-3.5 h-3.5" />
@@ -249,10 +289,10 @@ export function App() {
           <BaymaxAvatar
             expression={expression}
             chestPanel={chestPanel}
-            isListening={voice.isListening}
-            isSpeaking={voice.isSpeaking}
-            isThinking={isThinking}
-            audioLevel={voice.audioLevel}
+            isListening={activeIsListening}
+            isSpeaking={activeIsSpeaking}
+            isThinking={activeIsThinking}
+            audioLevel={activeAudioLevel}
             selectedPain={selectedPain}
             careSummary={careSummary}
             onSelectPain={handlePainSelect}
@@ -274,24 +314,30 @@ export function App() {
               <>
                 <button
                   type="button"
-                  onClick={() =>
-                    voice.isListening ? voice.stopListening() : voice.startListening()
-                  }
+                  onClick={() => {
+                    if (isUsingLiveKit) {
+                      void livekit.toggleMic();
+                    } else if (voice.isListening) {
+                      voice.stopListening();
+                    } else {
+                      voice.startListening();
+                    }
+                  }}
                   className={`inline-flex items-center gap-2 rounded-full px-5 py-2.5 text-sm font-semibold transition-all cursor-pointer ${
-                    voice.isListening
+                    (isUsingLiveKit ? livekit.isMicEnabled : voice.isListening)
                       ? 'bg-emerald-500 text-slate-950 shadow-lg shadow-emerald-500/25'
                       : 'bg-slate-800 hover:bg-slate-700 text-white border border-slate-700'
                   }`}
                 >
-                  {voice.isListening ? (
+                  {(isUsingLiveKit ? livekit.isMicEnabled : voice.isListening) ? (
                     <>
                       <MicOff className="w-4 h-4" />
-                      Stop Listening
+                      {isUsingLiveKit ? 'Mute Mic' : 'Stop Listening'}
                     </>
                   ) : (
                     <>
                       <Mic className="w-4 h-4" />
-                      Tap to Speak
+                      {isUsingLiveKit ? 'Unmute Mic' : 'Tap to Speak'}
                     </>
                   )}
                 </button>
@@ -371,7 +417,7 @@ export function App() {
               ))
             )}
 
-            {isThinking && (
+            {activeIsThinking && (
               <div className="flex justify-start">
                 <div className="bg-slate-800/90 border border-slate-700/70 rounded-2xl rounded-bl-sm px-4 py-2.5 text-xs text-slate-300">
                   Baymax is scanning your symptoms...
