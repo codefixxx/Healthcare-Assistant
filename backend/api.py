@@ -1,3 +1,4 @@
+from collections import OrderedDict
 import json
 import os
 import random
@@ -16,10 +17,13 @@ from livekit import api as lk_api
 from pydantic import BaseModel
 
 from backend.baymax_prompt import BAYMAX_SYSTEM_INSTRUCTION
+from backend.guardrails import check_red_flag_emergency, sanitize_user_input
 
 load_dotenv()
 
 MODEL_NAME = os.getenv("GEMINI_MODEL", "gemini-3.5-flash-lite")
+TTS_CACHE: OrderedDict[str, bytes] = OrderedDict()
+TTS_CACHE_MAX = 64
 
 app = FastAPI(title="Baymax Healthcare Companion API")
 app.add_middleware(
@@ -161,9 +165,13 @@ def livekit_token(
 
 @app.post("/api/chat")
 def chat(req: ChatRequest):
-    message = req.message.strip()
+    message = sanitize_user_input(req.message)
     if not message:
         raise HTTPException(status_code=400, detail="Message is required.")
+
+    urgent_override = check_red_flag_emergency(message)
+    if urgent_override is not None:
+        return urgent_override
 
     api_key = os.getenv("GEMINI_API_KEY", "")
     if not api_key or api_key == "your_gemini_api_key_here":
@@ -231,12 +239,28 @@ def chat(req: ChatRequest):
 
 @app.post("/api/tts")
 async def tts(req: TTSRequest):
-    clean_text = req.text.strip()[:1200]
+    clean_text = sanitize_user_input(req.text, max_len=1200)
     if not clean_text:
         raise HTTPException(status_code=400, detail="Text is required for TTS.")
 
     eleven_key = os.getenv("ELEVENLABS_API_KEY")
     eleven_voice = os.getenv("ELEVENLABS_VOICE_ID")
+    voice_mode = f"el:{eleven_voice}" if (eleven_key and eleven_voice) else "edge:andrew"
+    cache_key = f"{voice_mode}:{clean_text.lower()}"
+
+    if cache_key in TTS_CACHE:
+        TTS_CACHE.move_to_end(cache_key)
+        return Response(
+            content=TTS_CACHE[cache_key],
+            media_type="audio/mpeg",
+            headers={"X-Baymax-Cache": "HIT"},
+        )
+
+    def store_cache(audio_bytes: bytes) -> None:
+        TTS_CACHE[cache_key] = audio_bytes
+        TTS_CACHE.move_to_end(cache_key)
+        if len(TTS_CACHE) > TTS_CACHE_MAX:
+            TTS_CACHE.popitem(last=False)
 
     if eleven_key and eleven_voice:
         try:
@@ -260,7 +284,12 @@ async def tts(req: TTSRequest):
                     },
                 )
                 if el_res.status_code == 200:
-                    return Response(content=el_res.content, media_type="audio/mpeg")
+                    store_cache(el_res.content)
+                    return Response(
+                        content=el_res.content,
+                        media_type="audio/mpeg",
+                        headers={"X-Baymax-Cache": "MISS"},
+                    )
         except Exception as exc:
             print(f"ElevenLabs fallback triggered: {exc}")
 
@@ -275,7 +304,13 @@ async def tts(req: TTSRequest):
         async for chunk in communicate.stream():
             if chunk["type"] == "audio":
                 audio_chunks.append(chunk["data"])
-        return Response(content=b"".join(audio_chunks), media_type="audio/mpeg")
+        audio_bytes = b"".join(audio_chunks)
+        store_cache(audio_bytes)
+        return Response(
+            content=audio_bytes,
+            media_type="audio/mpeg",
+            headers={"X-Baymax-Cache": "MISS"},
+        )
     except Exception as exc:
         print(f"Edge TTS error: {exc}")
         raise HTTPException(status_code=502, detail="Failed to synthesize voice")

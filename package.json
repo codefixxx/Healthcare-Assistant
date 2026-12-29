@@ -7,7 +7,7 @@
     "dev": "concurrently \"npm run dev:api\" \"npm run dev:client\"",
     "dev:client": "vite",
     "dev:api": "agent\\.venv\\Scripts\\python.exe -m uvicorn backend.api:app --host 0.0.0.0 --port 3001 --reload",
-    "dev:agent": "agent\\.venv\\Scripts\\python.exe backend/baymax_agent.py dev",
+    "dev:agent": "agent\\.venv\\Scripts\\python.exe -m backend.baymax_agent dev",
     "build": "tsc --noEmit && vite build",
     "start": "agent\\.venv\\Scripts\\python.exe -m uvicorn backend.api:app --host 0.0.0.0 --port 3001"
   },

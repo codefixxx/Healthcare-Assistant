@@ -41,6 +41,8 @@ export function App() {
   const [hasApiKey, setHasApiKey] = useState<boolean | null>(null);
   const [livekitEnabled, setLivekitEnabled] = useState(false);
 
+  const isStreamingBaymaxRef = useRef(false);
+
   const turnsRef = useRef<ChatTurn[]>([]);
   turnsRef.current = turns;
 
@@ -73,7 +75,27 @@ export function App() {
     onChestPanel: (panel) => setChestPanel(panel),
     onPainLevel: (lvl) => setSelectedPain(lvl),
     onCareSummary: (summary) => setCareSummary(summary),
-    onTranscript: (turn) => setTurns((prev) => [...prev, turn]),
+    onTranscript: (turn) => {
+      isStreamingBaymaxRef.current = false;
+      setTurns((prev) => [...prev, turn]);
+    },
+    onBaymaxStreamChunk: (chunk) => {
+      setTurns((prev) => {
+        if (isStreamingBaymaxRef.current && prev.length > 0 && prev[prev.length - 1].role === 'baymax') {
+          const updated = [...prev];
+          updated[updated.length - 1] = {
+            ...updated[updated.length - 1],
+            text: chunk,
+          };
+          return updated;
+        }
+        isStreamingBaymaxRef.current = true;
+        return [...prev, { role: 'baymax', text: chunk, timestamp: Date.now() }];
+      });
+    },
+    onBaymaxStreamEnd: () => {
+      isStreamingBaymaxRef.current = false;
+    },
   });
 
   const isUsingLiveKit = livekitEnabled && livekit.connected;
@@ -83,6 +105,7 @@ export function App() {
   const activeIsSpeaking = isUsingLiveKit ? livekit.agentState === 'speaking' : voice.isSpeaking;
   const activeIsThinking = isUsingLiveKit ? livekit.agentState === 'thinking' : isThinking;
   const activeAudioLevel = isUsingLiveKit ? livekit.audioLevel : voice.audioLevel;
+  const activeInterim = isUsingLiveKit ? livekit.interimTranscript : voice.interimTranscript;
 
   const sendToBaymax = useCallback(
     async (rawText: string) => {
@@ -231,6 +254,17 @@ export function App() {
           </div>
 
           <div className="flex items-center gap-2">
+            {isUsingLiveKit &&
+              (livekit.metrics.llmMs !== undefined || livekit.metrics.ttsMs !== undefined) && (
+                <span
+                  className="hidden md:inline-flex items-center gap-1.5 rounded-full bg-slate-900 border border-slate-700 px-2.5 py-1 text-[11px] text-slate-300"
+                  title="Live per-turn pipeline latency"
+                >
+                  {livekit.metrics.sttMs !== undefined && `STT ${livekit.metrics.sttMs}ms`}
+                  {livekit.metrics.llmMs !== undefined && ` • LLM ${livekit.metrics.llmMs}ms`}
+                  {livekit.metrics.ttsMs !== undefined && ` • TTS ${livekit.metrics.ttsMs}ms`}
+                </span>
+              )}
             {livekitEnabled && (
               <span className="hidden sm:inline-flex items-center gap-1.5 rounded-full bg-sky-500/15 border border-sky-400/30 px-2.5 py-1 text-[11px] text-sky-200">
                 LiveKit WebRTC {livekit.connected ? '• Connected' : '• Ready'}
@@ -354,9 +388,9 @@ export function App() {
             )}
           </div>
 
-          {voice.interimTranscript && (
+          {activeInterim && (
             <p className="mt-3 text-xs text-emerald-300 bg-emerald-500/10 border border-emerald-500/30 rounded-full px-4 py-1.5 max-w-md text-center">
-              “{voice.interimTranscript}”
+              “{activeInterim}”
             </p>
           )}
 

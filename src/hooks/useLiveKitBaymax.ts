@@ -2,12 +2,20 @@ import { useCallback, useEffect, useRef, useState } from 'react';
 import { Room, RoomEvent, Track, type RemoteTrack } from 'livekit-client';
 import type { BaymaxExpression, CareSummary, ChatTurn, ChestPanelMode } from '../types/baymax';
 
+export interface LatencyMetrics {
+  sttMs?: number;
+  llmMs?: number;
+  ttsMs?: number;
+}
+
 interface UseLiveKitBaymaxOptions {
   onExpression: (expr: BaymaxExpression) => void;
   onChestPanel: (panel: ChestPanelMode) => void;
   onPainLevel: (level: number) => void;
   onCareSummary: (summary: CareSummary) => void;
   onTranscript: (turn: ChatTurn) => void;
+  onBaymaxStreamChunk: (chunk: string) => void;
+  onBaymaxStreamEnd: () => void;
 }
 
 export function useLiveKitBaymax({
@@ -16,12 +24,16 @@ export function useLiveKitBaymax({
   onPainLevel,
   onCareSummary,
   onTranscript,
+  onBaymaxStreamChunk,
+  onBaymaxStreamEnd,
 }: UseLiveKitBaymaxOptions) {
   const [connected, setConnected] = useState(false);
   const [connecting, setConnecting] = useState(false);
   const [isMicEnabled, setIsMicEnabled] = useState(false);
   const [agentState, setAgentState] = useState<'idle' | 'listening' | 'thinking' | 'speaking'>('idle');
+  const [interimTranscript, setInterimTranscript] = useState('');
   const [audioLevel, setAudioLevel] = useState(0);
+  const [metrics, setMetrics] = useState<LatencyMetrics>({});
   const [error, setError] = useState<string | null>(null);
 
   const roomRef = useRef<Room | null>(null);
@@ -35,6 +47,8 @@ export function useLiveKitBaymax({
     onPainLevel,
     onCareSummary,
     onTranscript,
+    onBaymaxStreamChunk,
+    onBaymaxStreamEnd,
   });
   callbacksRef.current = {
     onExpression,
@@ -42,6 +56,8 @@ export function useLiveKitBaymax({
     onPainLevel,
     onCareSummary,
     onTranscript,
+    onBaymaxStreamChunk,
+    onBaymaxStreamEnd,
   };
 
   const cleanupAudioAnalyser = useCallback(() => {
@@ -128,6 +144,17 @@ export function useLiveKitBaymax({
         dynacast: true,
       });
 
+      room.on(RoomEvent.TranscriptionReceived, (segments, participant) => {
+        if (!participant || participant.isLocal) return;
+        const text = segments.map((s) => s.text).join(' ').trim();
+        if (!text) return;
+        const isFinal = segments.every((s) => s.final);
+        callbacksRef.current.onBaymaxStreamChunk(text);
+        if (isFinal) {
+          callbacksRef.current.onBaymaxStreamEnd();
+        }
+      });
+
       room.on(RoomEvent.TrackSubscribed, (track) => {
         if (track.kind === Track.Kind.Audio) {
           attachRemoteAudio(track);
@@ -144,7 +171,11 @@ export function useLiveKitBaymax({
             careSummary?: CareSummary;
             role?: 'user' | 'baymax';
             text?: string;
+            chunk?: string;
             state?: string;
+            sttMs?: number;
+            llmMs?: number;
+            ttsMs?: number;
           };
 
           if (msg.type === 'avatar_state') {
@@ -156,12 +187,24 @@ export function useLiveKitBaymax({
           } else if (msg.type === 'care_summary' && msg.careSummary) {
             callbacksRef.current.onChestPanel('care_summary');
             callbacksRef.current.onCareSummary(msg.careSummary);
+          } else if (msg.type === 'interim_transcript') {
+            setInterimTranscript(msg.text ?? '');
+          } else if (msg.type === 'baymax_stream' && msg.chunk) {
+            callbacksRef.current.onBaymaxStreamChunk(msg.chunk);
+          } else if (msg.type === 'baymax_stream_end') {
+            callbacksRef.current.onBaymaxStreamEnd();
           } else if (msg.type === 'transcript' && msg.role && msg.text) {
             callbacksRef.current.onTranscript({
               role: msg.role,
               text: msg.text,
               timestamp: Date.now(),
             });
+          } else if (msg.type === 'metrics') {
+            setMetrics((prev) => ({
+              sttMs: msg.sttMs ?? prev.sttMs,
+              llmMs: msg.llmMs ?? prev.llmMs,
+              ttsMs: msg.ttsMs ?? prev.ttsMs,
+            }));
           } else if (msg.type === 'agent_state' && msg.state) {
             const s = msg.state.toLowerCase();
             if (s.includes('listen')) setAgentState('listening');
@@ -224,7 +267,9 @@ export function useLiveKitBaymax({
     connecting,
     isMicEnabled,
     agentState,
+    interimTranscript,
     audioLevel,
+    metrics,
     error,
     connect,
     disconnect,
